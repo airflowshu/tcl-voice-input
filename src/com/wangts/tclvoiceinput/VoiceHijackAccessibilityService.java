@@ -1,12 +1,14 @@
 package com.wangts.tclvoiceinput;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Bundle;
@@ -57,6 +59,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
     private static volatile VoiceHijackAccessibilityService sInstance;
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private VoiceCommandExecutor mCommandExecutor;
     private volatile String mLastForegroundAppPkg = "";
     private volatile String mLastAsrText = "";
     private volatile long mLastAsrTimeMs = 0L;
@@ -71,6 +74,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
     private volatile ContextType mLastArmedType = ContextType.NONE;
     private volatile String mLastArmedPkg = "";
     private volatile String mLastArmedEditableId = "";
+    private volatile boolean mLastArmedEditableFocused = false;
     private volatile boolean mLastArmedHasClear = false;
     private volatile long mLastArmedTimeMs = 0L;
 
@@ -87,14 +91,16 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         final String packageName;
         final String label;
         final AccessibilityNodeInfo editableNode; // owned; caller must recycle
+        final boolean editableFocused;
         final boolean hasClearButton;
 
         DetectedContext(ContextType type, String pkg, String label,
-                        AccessibilityNodeInfo editableNode, boolean hasClearButton) {
+                        AccessibilityNodeInfo editableNode, boolean editableFocused, boolean hasClearButton) {
             this.type = type;
             this.packageName = pkg == null ? "" : pkg;
             this.label = label;
             this.editableNode = editableNode;
+            this.editableFocused = editableFocused;
             this.hasClearButton = hasClearButton;
         }
 
@@ -186,6 +192,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         sInstance = this;
+        mCommandExecutor = new VoiceCommandExecutor(this);
         PinyinHelper.ensureLoaded(this);
 
         IntentFilter filter = new IntentFilter();
@@ -218,6 +225,9 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        if (mCommandExecutor != null) {
+            mCommandExecutor.cancelPending();
+        }
         mHandler.removeCallbacksAndMessages(null);
         try {
             unregisterReceiver(mReceiver);
@@ -276,6 +286,12 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
                     mHandler.postDelayed(mDetectRunnable, 600L);
                     return;
                 }
+                if (!locked) {
+                    // Genuine exit from input context: clear armed cache so subsequent global
+                    // voice commands are not wrongly recovered back into a left EditText.
+                    mLastArmedType = ContextType.NONE;
+                    mLastArmedEditableFocused = false;
+                }
             }
 
             boolean statusChanged = (active != Prefs.isLastInInputContext())
@@ -295,6 +311,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
     private void rememberArmedContext(DetectedContext ctx, long now) {
         mLastArmedType = ctx.type;
         mLastArmedPkg = ctx.packageName;
+        mLastArmedEditableFocused = ctx.editableFocused;
         mLastArmedHasClear = ctx.hasClearButton;
         mLastArmedTimeMs = now;
         if (ctx.editableNode != null) {
@@ -321,7 +338,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
      * SystemUI, and IME windows. Caller owns and must recycle returned root.
      * outInfo[0] = packageName, outInfo[1] = "1"/"0" imeVisible, outInfo[2] = "1"/"0" walleveOverlay.
      */
-    private AccessibilityNodeInfo getTopAppWindowRoot(String[] outPkg) {
+    AccessibilityNodeInfo getTopAppWindowRoot(String[] outPkg) {
         boolean imeVisible = false;
         boolean walleveOverlayVisible = false;
         AccessibilityNodeInfo chosenRoot = null;
@@ -409,7 +426,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         // Tier 1: Our own VoiceBridgeImeService currently has an active InputConnection
         if (VoiceBridgeImeService.isInputActive()) {
             return new DetectedContext(ContextType.IME_BRIDGE, mLastForegroundAppPkg,
-                    "桥接键盘已激活", null, false);
+                    "桥接键盘已激活", null, true, false);
         }
 
         String[] info = new String[3];
@@ -425,11 +442,11 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
             // Tier 2: YouTube TV (Cobalt OpenGL app without native EditText)
             if (Prefs.isYoutubeDirectSearch(this) && isYoutubePackage(pkg)) {
                 return new DetectedContext(ContextType.YOUTUBE_APP, pkg,
-                        "YouTube TV 应用内语音直搜", null, false);
+                        "YouTube TV 应用内语音直搜", null, false, false);
             }
 
             if (root == null) {
-                return new DetectedContext(ContextType.NONE, pkg, "无输入框 (" + pkg + ")", null, false);
+                return new DetectedContext(ContextType.NONE, pkg, "无输入框 (" + pkg + ")", null, false, false);
             }
 
             // Tier 3a: Standard FOCUS_INPUT editable node
@@ -439,7 +456,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
                     AccessibilityNodeInfo kept = keepEditableNode ? inputFocus : null;
                     if (!keepEditableNode) inputFocus.recycle();
                     return new DetectedContext(ContextType.EDITABLE_NODE, pkg,
-                            "输入框聚焦 (" + shortPkg(pkg) + ")", kept, false);
+                            "输入框聚焦 (" + shortPkg(pkg) + ")", kept, true, false);
                 }
                 inputFocus.recycle();
             }
@@ -453,28 +470,28 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
                 if (scan.focusedEditable != null) {
                     AccessibilityNodeInfo kept = scan.takeFocusedEditable();
                     return new DetectedContext(ContextType.EDITABLE_NODE, pkg,
-                            "网页/输入框聚焦 (" + shortPkg(pkg) + ")", kept, false);
+                            "网页/输入框聚焦 (" + shortPkg(pkg) + ")", kept, true, false);
                 }
                 if (imeVisible && scan.firstVisibleEditable != null) {
                     AccessibilityNodeInfo kept = scan.takeFirstVisibleEditable();
                     return new DetectedContext(ContextType.EDITABLE_NODE, pkg,
-                            "系统软键盘已弹出 (" + shortPkg(pkg) + ")", kept, false);
+                            "系统软键盘已弹出 (" + shortPkg(pkg) + ")", kept, true, false);
                 }
                 if (scan.distinctLetters.size() >= AZ_MIN_DISTINCT_LETTERS) {
                     if (scan.firstVisibleEditable != null) {
                         AccessibilityNodeInfo kept = scan.takeFirstVisibleEditable();
                         return new DetectedContext(ContextType.EDITABLE_NODE, pkg,
-                                "自绘键盘+输入框 (" + shortPkg(pkg) + ")", kept, false);
+                                "自绘键盘+输入框 (" + shortPkg(pkg) + ")", kept, false, false);
                     }
                     return new DetectedContext(ContextType.AZ_GRID_KEYBOARD, pkg,
                             "自绘首字母键盘 (" + shortPkg(pkg) + ", " + scan.distinctLetters.size() + "键)",
-                            null, scan.hasClearButton);
+                            null, false, scan.hasClearButton);
                 }
             } finally {
                 scan.recycleAll();
             }
 
-            return new DetectedContext(ContextType.NONE, pkg, "非输入界面 (" + shortPkg(pkg) + ")", null, false);
+            return new DetectedContext(ContextType.NONE, pkg, "非输入界面 (" + shortPkg(pkg) + ")", null, false, false);
         } finally {
             if (root != null) {
                 try {
@@ -611,6 +628,25 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
             }
         }
         try {
+            int mode = Prefs.getHijackMode(this);
+
+            // In Mode C (Global Voice Commands), allow strict explicit cross-app commands
+            // (e.g. "观看CCTV-5", "播放周杰伦的歌曲", "打开...") even while watching YouTube TV
+            // or sitting on myMusic's unfocused A-Z search page!
+            if (mode == Prefs.MODE_C_VOICE_COMMANDS && mCommandExecutor != null) {
+                boolean allowStrictCommand = (ctx.type == ContextType.YOUTUBE_APP)
+                        || (ctx.type == ContextType.EDITABLE_NODE
+                            && !ctx.editableFocused
+                            && VoiceCommandExecutor.PKG_MY_MUSIC.equals(ctx.packageName));
+                if (allowStrictCommand) {
+                    VoiceCommandParser.Command strictCmd = VoiceCommandParser.parse(text, true);
+                    if (strictCmd != null) {
+                        mCommandExecutor.execute(strictCmd);
+                        return;
+                    }
+                }
+            }
+
             switch (ctx.type) {
                 case IME_BRIDGE: {
                     boolean ok = VoiceBridgeImeService.commitVoiceText(text, replaceMode);
@@ -647,8 +683,15 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
                 }
                 case NONE:
                 default: {
-                    int mode = Prefs.getHijackMode(this);
-                    if (mode == Prefs.MODE_A_PLUS_CLIPBOARD) {
+                    if (mode == Prefs.MODE_C_VOICE_COMMANDS && mCommandExecutor != null) {
+                        VoiceCommandParser.Command cmd = VoiceCommandParser.parse(text, false);
+                        if (cmd != null) {
+                            mCommandExecutor.execute(cmd);
+                        } else {
+                            Prefs.appendLog(this, "[未匹配指令] " + text);
+                            showToastIfEnabled("未识别指令: " + text);
+                        }
+                    } else if (mode == Prefs.MODE_A_PLUS_CLIPBOARD) {
                         copyToClipboard(text);
                         Prefs.appendLog(this, "[框外已复制] " + text);
                         showToastIfEnabled("已复制语音文本: " + text);
@@ -680,11 +723,11 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         }
         if (mLastArmedType == ContextType.YOUTUBE_APP && Prefs.isYoutubeDirectSearch(this)) {
             return new DetectedContext(ContextType.YOUTUBE_APP, mLastArmedPkg,
-                    "YouTube TV (恢复焦点)", null, false);
+                    "YouTube TV (恢复焦点)", null, false, false);
         }
         if (mLastArmedType == ContextType.AZ_GRID_KEYBOARD) {
             return new DetectedContext(ContextType.AZ_GRID_KEYBOARD, mLastArmedPkg,
-                    "自绘首字母键盘 (恢复焦点)", null, mLastArmedHasClear);
+                    "自绘首字母键盘 (恢复焦点)", null, false, mLastArmedHasClear);
         }
         if (mLastArmedType == ContextType.EDITABLE_NODE) {
             AccessibilityNodeInfo root = getTopAppWindowRoot(null);
@@ -694,7 +737,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
                     if (node != null) {
                         Log.i(TAG, "Recovered unfocused EditText after Walleve overlay on " + mLastArmedPkg);
                         return new DetectedContext(ContextType.EDITABLE_NODE, mLastArmedPkg,
-                                "输入框 (恢复焦点)", node, false);
+                                "输入框 (恢复焦点)", node, mLastArmedEditableFocused, false);
                     }
                 } finally {
                     root.recycle();
@@ -783,7 +826,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         }
     }
 
-    private boolean injectEditableNode(AccessibilityNodeInfo node, String text, boolean replaceMode) {
+    boolean injectEditableNode(AccessibilityNodeInfo node, String text, boolean replaceMode) {
         if (node == null) return false;
         try {
             if (!node.isFocused()) {
@@ -951,7 +994,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         return null;
     }
 
-    private boolean performClickOrParentClick(AccessibilityNodeInfo node) {
+    boolean performClickOrParentClick(AccessibilityNodeInfo node) {
         if (node.isClickable()) {
             return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
         }
@@ -979,7 +1022,56 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         }
     }
 
-    private void showToastIfEnabled(final String msg) {
+    void dispatchTap(float x, float y, final Runnable onDone) {
+        try {
+            Path p = new Path();
+            p.moveTo(x, y);
+            GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(p, 0L, 60L);
+            GestureDescription.Builder b = new GestureDescription.Builder();
+            b.addStroke(stroke);
+            dispatchGesture(b.build(), onDone == null ? null : new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gestureDescription) {
+                    onDone.run();
+                }
+
+                @Override
+                public void onCancelled(GestureDescription gestureDescription) {
+                    onDone.run();
+                }
+            }, null);
+        } catch (Throwable t) {
+            Log.w(TAG, "dispatchTap failed: " + t.getMessage());
+            if (onDone != null) onDone.run();
+        }
+    }
+
+    void dispatchSwipe(float x1, float y1, float x2, float y2, long durationMs, final Runnable onDone) {
+        try {
+            Path p = new Path();
+            p.moveTo(x1, y1);
+            p.lineTo(x2, y2);
+            GestureDescription.StrokeDescription stroke = new GestureDescription.StrokeDescription(p, 0L, durationMs);
+            GestureDescription.Builder b = new GestureDescription.Builder();
+            b.addStroke(stroke);
+            dispatchGesture(b.build(), onDone == null ? null : new GestureResultCallback() {
+                @Override
+                public void onCompleted(GestureDescription gestureDescription) {
+                    onDone.run();
+                }
+
+                @Override
+                public void onCancelled(GestureDescription gestureDescription) {
+                    onDone.run();
+                }
+            }, null);
+        } catch (Throwable t) {
+            Log.w(TAG, "dispatchSwipe failed: " + t.getMessage());
+            if (onDone != null) onDone.run();
+        }
+    }
+
+    void showToastIfEnabled(final String msg) {
         if (!Prefs.isShowToast(this)) return;
         mHandler.post(new Runnable() {
             @Override
@@ -993,6 +1085,8 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         if (pkg == null || pkg.isEmpty()) return "未知";
         if ("com.kkys.tv1".equals(pkg)) return "看看影视";
         if ("rocks.aston.hongguotv.mpv".equals(pkg)) return "红果TV";
+        if (VoiceCommandExecutor.PKG_MY_TV.equals(pkg)) return "我的电视";
+        if (VoiceCommandExecutor.PKG_MY_MUSIC.equals(pkg)) return "myMusic";
         if (PKG_YOUTUBE_FIRETV.equals(pkg) || PKG_YOUTUBE_ATV.equals(pkg)) return "YouTube TV";
         if (getPackageName().equals(pkg)) return "本助手";
         int idx = pkg.lastIndexOf('.');

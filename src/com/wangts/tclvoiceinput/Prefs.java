@@ -21,6 +21,9 @@ public final class Prefs {
     public static final int MODE_A_PLUS_CLIPBOARD = 1;
     /** Mode B: inside input boxes hijack ASR; outside input boxes restore native TCL voice search. */
     public static final int MODE_B_NATIVE_FALLBACK = 2;
+    /** Mode C: inside input boxes type text; outside input boxes execute local voice commands (myMusic / 我的电视 / apps / media). */
+    public static final int MODE_C_VOICE_COMMANDS = 3;
+    public static final int MODE_COUNT = 4;
 
     public static final String ACTION_SYNC_STATE = "com.wangts.tclvoiceinput.ACTION_SYNC_STATE";
     public static final String ACTION_LOG_UPDATED = "com.wangts.tclvoiceinput.ACTION_LOG_UPDATED";
@@ -88,6 +91,8 @@ public final class Prefs {
 
     public static String getModeTitle(int mode) {
         switch (mode) {
+            case MODE_C_VOICE_COMMANDS:
+                return "模式 C（框内打字 + 全局语音指令）";
             case MODE_A_PLUS_CLIPBOARD:
                 return "模式 A+（框外识别并复制到剪贴板）";
             case MODE_B_NATIVE_FALLBACK:

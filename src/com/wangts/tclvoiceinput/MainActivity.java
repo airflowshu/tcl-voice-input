@@ -78,14 +78,14 @@ public class MainActivity extends Activity {
 
         // Header
         TextView title = new TextView(this);
-        title.setText("TCL 语音输入助手  v1.0.1");
+        title.setText("TCL 语音输入助手  v1.1.0");
         title.setTextColor(Color.parseColor("#F8FAFC"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("劫持原厂蓝牙遥控器语音识别，直接输入文字到输入框 / 首字母键盘 / YouTube 搜索（不弹出原厂语音搜索页）");
+        subtitle.setText("劫持原厂蓝牙遥控器语音：框内直接打字 / 首字母输入；模式 C 支持全局语音指令（如“播放周杰伦的歌曲”“观看CCTV-5”）");
         subtitle.setTextColor(Color.parseColor("#94A3B8"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
@@ -125,7 +125,7 @@ public class MainActivity extends Activity {
         mBtnMode = makeActionButton("", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                int next = (Prefs.getHijackMode(MainActivity.this) + 1) % 3;
+                int next = (Prefs.getHijackMode(MainActivity.this) + 1) % Prefs.MODE_COUNT;
                 Prefs.setHijackMode(MainActivity.this, next);
                 Prefs.appendLog(MainActivity.this, "切换模式 -> " + Prefs.getModeTitle(next));
                 refreshUi();
@@ -290,8 +290,20 @@ public class MainActivity extends Activity {
         mStatusWalleve.setText("● TCL 语音引擎 (Walleve)：" + (walleveOk ? "已就绪 ✓" : "被禁用 ✗"));
         mStatusWalleve.setTextColor(Color.parseColor(walleveOk ? "#4ADE80" : "#FBBF24"));
 
-        mStatusContext.setText("● 当前焦点检测：" + Prefs.getLastContextLabel()
-                + (Prefs.isLastInInputContext() ? " [语音已武装]" : " [框外静默]"));
+        int mode = Prefs.getHijackMode(this);
+        String ctxBadge;
+        if (Prefs.isLastInInputContext()) {
+            ctxBadge = " [语音打字已武装]";
+        } else if (mode == Prefs.MODE_C_VOICE_COMMANDS) {
+            ctxBadge = " [全局语音指令就绪]";
+        } else if (mode == Prefs.MODE_A_PLUS_CLIPBOARD) {
+            ctxBadge = " [框外复制就绪]";
+        } else if (mode == Prefs.MODE_B_NATIVE_FALLBACK) {
+            ctxBadge = " [框外原厂语音]";
+        } else {
+            ctxBadge = " [框外静默]";
+        }
+        mStatusContext.setText("● 当前焦点检测：" + Prefs.getLastContextLabel() + ctxBadge);
         mStatusContext.setTextColor(Color.parseColor("#E2E8F0"));
 
         mBtnMode.setText("拦截模式：" + Prefs.getModeTitle(Prefs.getHijackMode(this)));

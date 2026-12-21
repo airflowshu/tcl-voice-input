@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Android API](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-green.svg)](AndroidManifest.xml)
 [![No Root](https://img.shields.io/badge/Root-Not%20Required-brightgreen.svg)](#快速安装)
-[![APK Size](https://img.shields.io/badge/APK-~53KB-orange.svg)](#快速安装)
+[![APK Size](https://img.shields.io/badge/APK-~73KB-orange.svg)](#快速安装)
 
 专为 **TCL / 雷鸟智能电视** 打造的**免 Root** 遥控器语音输入劫持小工具。
 
@@ -63,14 +63,18 @@ adb shell dumpsys activity broadcasts | grep -E "com.tcl.walleve.action.asrmode|
 
 ## 核心功能点
 
-1. **原厂硬件零浪费、免 Root 极轻量（~53 KB）**
+1. **原厂硬件零浪费、免 Root 极轻量（~73 KB）**
    - 直接复用 TCL 原厂蓝牙遥控器麦克风与高精度中文语音识别，无需额外购买外接麦克风，无需 Root，无后台常驻高耗电服务。
    - **无需替换默认输入法**，继续保留系统原厂搜狗输入法 TV 版。
 
-2. **三种拦截模式（遥控器一键切换）**
+2. **四种拦截模式（遥控器一键切换）**
    - **模式 A（默认，全局静默劫持）**：光标在**输入框/搜索键盘/YouTube** 内按住语音键 → 仅做纯语音转文字并填入，不弹原厂搜索页；光标在**非输入区域**按住语音键 → **完全静默**（不弹窗、不联网识别、不误触原厂语音搜索）。
    - **模式 A+（框外复制剪贴板）**：始终拦截原厂搜索；在非输入框处按住语音键说话，自动将识别结果复制到系统剪贴板方便粘贴。
    - **模式 B（框外恢复原厂搜索）**：输入框内做语音打字，离开输入框后自动恢复 TCL 原厂语音助手功能。
+   - **模式 C（框内打字 + 全局语音指令，v1.1.0 新增）**：始终拦截原厂语音搜索；光标在输入框内照常语音打字，光标在**非输入框区域**按住语音键说话时，本地解析执行自定义语音指令：
+     - **`myMusic` 搜歌播放**：如“播放周杰伦的歌曲”“播放林俊杰的江南”“来一首稻香”，自动直达搜索页输入并点击最佳匹配播放（全程不弹软键盘遮挡）。
+     - **`我的电视` 直播换台**：如“观看CCTV-5”“观看CCTV-5+”“看央视新闻”“观看湖南卫视”“看翡翠台”，直接调用本地配置接口（`127.0.0.1:10481/api/configs`）结合实时直播源列表瞬切频道（支持央视/卫视常见别名与 `CCTV-5` / `CCTV-5+` 边界区分）。
+     - **应用启动与媒体/系统控制**：如“打开米家”“打开我的电视”“打开YouTube”“暂停”“继续播放”“下一首”“上一首”“调大音量”“调小音量”“静音”“返回桌面”。
 
 3. **四层通用注入引擎，覆盖电视上几乎所有输入形态**
    - **Tier 1 · 桥接输入法（可选）**：内置极简 `VoiceBridgeImeService`（支持退格、清空、确认/搜索、一键切回搜狗），适合极少数只接受 `InputConnection` 的特殊应用。
@@ -97,6 +101,8 @@ adb shell dumpsys activity broadcasts | grep -E "com.tcl.walleve.action.asrmode|
 | **看看影视** | `com.kkys.tv1` | 自绘 A-Z 首字母搜索键盘（`VodSearchActivity`） | “流浪地球” → `LLDQ`<br>“庆余年” → 清空 + `QYN` | 自动识别键盘，先点「清空」再逐键模拟点击首字母，实时刷新片单 |
 | **红果TV** | `rocks.aston.hongguotv.mpv` | Chromium WebView 输入框（`search-input`） | “重生” | 直接填入中文并立即触发网页联想搜索列表，无需换输入法 |
 | **YouTube TV** | `com.amazon.firetv.youtube` | Cobalt OpenGL 渲染界面 | “黑神话悟空” | 应用内原地跳转中文搜索结果页，无重启动画 |
+| **myMusic** | `com.github.mytv.music` | 模式 C 全局语音指令（Jetpack Compose TV） | “播放周杰伦的歌曲”<br>“播放林俊杰的江南” | 任意界面（含冷启动与已有结果页）自动跳转搜索、无软键盘遮挡填入并点击最佳匹配自动播放 |
+| **我的电视** | `top.yogiczy.mytv.tv` | 模式 C 全局语音指令（本地配置 API 瞬切） | “观看CCTV-5” / “观看CCTV-5+”<br>“观看湖南卫视” / “看央视新闻” | 自动拉取并缓存当前直播源频道索引，冷/热态均可在 1 秒内精准切台，无需触控手势 |
 
 > 其余遵循标准 Android `EditText`、WebView 或常见 A-Z 自绘首字母键盘布局的电视软件（如常见聚合影视、网盘 TV、浏览器、音乐 App 等）均可**开箱即用、免单独适配**。
 
@@ -133,12 +139,12 @@ TCL 系统自带的 `TclAppBootManagerImpl` 默认会阻止第三方 App 绑定�
 2. 在电脑上准备好 `adb` 工具（Android Platform-Tools）。
 
 ### 方式一：使用预编译 APK + 一键脚本安装（最简单）
-1. 从本仓库的 **[Releases](../../releases)** 页面下载最新的 `TclVoiceInput-v1.0.1.apk`。
+1. 从本仓库的 **[Releases](../../releases)** 页面下载最新的 `TclVoiceInput-v1.1.0.apk`。
 2. 克隆或下载本仓库中的 [`install.sh`](install.sh)，在终端执行：
 
 ```bash
 chmod +x install.sh
-./install.sh 192.168.1.100 --apk ./TclVoiceInput-v1.0.1.apk
+./install.sh 192.168.1.100 --apk ./TclVoiceInput-v1.1.0.apk
 ```
 
 > 默认会将 `tcl_app_walleve_farfield_switch` 设为 `false`（保持关闭远场“小T小T”唤醒，仅用遥控器近场按键）。如果你希望保留远场唤醒，执行时加上 `--keep-farfield` 参数即可。
@@ -149,7 +155,7 @@ chmod +x install.sh
 ```bash
 # 1. 连接电视并安装 APK
 adb connect 192.168.1.100:5555
-adb -s 192.168.1.100:5555 install -r TclVoiceInput-v1.0.1.apk
+adb -s 192.168.1.100:5555 install -r TclVoiceInput-v1.1.0.apk
 
 # 2. 授予 TCL 自启、关联启动、悬浮窗及省电白名单（防止系统拦断无障碍服务）
 adb -s 192.168.1.100:5555 shell appops set com.wangts.tclvoiceinput SYSTEM_ALERT_WINDOW allow
@@ -253,7 +259,9 @@ tcl-voice-input/
 │   └── xml/                                 # 无障碍服务与桥接输入法配置
 └── src/com/wangts/tclvoiceinput/
     ├── MainActivity.java                    # TV 遥控器友好设置页 + 实时测试台
-    ├── VoiceHijackAccessibilityService.java # 焦点感知、抗抢占锁与四层注入引擎
+    ├── VoiceHijackAccessibilityService.java # 焦点感知、抗抢占锁、四层注入引擎与语音指令分发
+    ├── VoiceCommandParser.java              # 本地中文全局语音指令与电视频道/别名解析器
+    ├── VoiceCommandExecutor.java            # myMusic 搜播、我的电视本地 API 瞬切与应用/媒体控制执行器
     ├── WalleveController.java               # TCL Walleve 语音引擎状态机与广播控制
     ├── VoiceBridgeImeService.java           # 可选配轻量级桥接输入法
     ├── PinyinHelper.java                    # 离线汉字转拼音首字母工具
