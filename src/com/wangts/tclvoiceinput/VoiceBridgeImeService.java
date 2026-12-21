@@ -2,6 +2,7 @@ package com.wangts.tclvoiceinput;
 
 import android.graphics.Color;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -12,6 +13,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * Optional lightweight companion TV IME that bridges InputConnection.commitText()
@@ -22,6 +24,12 @@ import android.widget.TextView;
 public class VoiceBridgeImeService extends InputMethodService {
     private static volatile VoiceBridgeImeService sInstance;
     private static volatile boolean sEditorActive = false;
+
+    // On this Android 11 build the picker can crash system_server when TCL registers
+    // its dialog voice receiver. Catching an exception in the caller cannot prevent it.
+    static boolean shouldAvoidImePicker() {
+        return Build.VERSION.SDK_INT == 30 && "tcl_mt5879_cn".equals(Build.DEVICE);
+    }
 
     public static boolean isInputActive() {
         VoiceBridgeImeService inst = sInstance;
@@ -140,9 +148,16 @@ public class VoiceBridgeImeService extends InputMethodService {
             }
         }));
 
-        bar.addView(makeBarButton("切回搜狗", new View.OnClickListener() {
+        final boolean avoidPicker = shouldAvoidImePicker();
+        bar.addView(makeBarButton(avoidPicker ? "切回上个输入法" : "切回搜狗", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (avoidPicker) {
+                    if (!switchToPreviousInputMethod()) {
+                        Toast.makeText(VoiceBridgeImeService.this, "请在电视设置中选择输入法", Toast.LENGTH_SHORT).show();
+                    }
+                    return;
+                }
                 InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                 if (imm != null) {
                     imm.showInputMethodPicker();

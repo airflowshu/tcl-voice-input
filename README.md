@@ -77,7 +77,7 @@ adb shell dumpsys activity broadcasts | grep -E "com.tcl.walleve.action.asrmode|
      - **应用启动与媒体/系统控制**：如“打开米家”“打开我的电视”“打开YouTube”“暂停”“继续播放”“下一首”“上一首”“调大音量”“调小音量”“静音”“返回桌面”。
 
 3. **四层通用注入引擎，覆盖电视上几乎所有输入形态**
-   - **Tier 1 · 桥接输入法（可选）**：内置极简 `VoiceBridgeImeService`（支持退格、清空、确认/搜索、一键切回搜狗），适合极少数只接受 `InputConnection` 的特殊应用。
+   - **Tier 1 · 桥接输入法（可选）**：内置极简 `VoiceBridgeImeService`（支持退格、清空、确认/搜索、切回其他输入法），适合极少数只接受 `InputConnection` 的特殊应用。
    - **Tier 2 · YouTube TV 原生中文直搜**：针对 OpenGL/Cobalt 渲染、没有原生 `EditText` 的 **YouTube TV**（`com.amazon.firetv.youtube` / `com.google.android.youtube.tv`），直接调用其内置协议 `youtube://search?query=<中文>`，**应用内原地跳转搜索结果页**（无黑屏重启）。
    - **Tier 3 · 标准 / WebView 输入框直写**：兼容原生 Android `EditText` 以及 Chromium WebView 搜索框（如**红果TV**），直接触发前端实时联想下拉列表；写入失败时自动降级为剪贴板粘贴。
    - **Tier 4 · 自绘 A-Z 首字母键盘自动转拼音连点**：针对国内大量影视 App 自绘的 A-Z 首字母键盘（如**看看影视**），内置覆盖 **20,870 个常用/生僻汉字的离线拼音首字母查找表**（`res/raw/pinyin_initials.bin`，仅 20 KB，针对热门影视多音字优化），说“流浪地球”自动转换并依次点击 `L → L → D → Q`；开启覆盖模式时自动先点击「清空」按钮再输入。
@@ -226,6 +226,9 @@ export ANDROID_HOME=~/Android/Sdk
 
 **Q4：拼音首字母码表 `res/raw/pinyin_initials.bin` 是什么格式？**
 - 固定大小 20,992 字节，按码点线性对应 Unicode 中日韩统一表意文字 `U+4E00` ～ `U+9FFF`（索引 `codepoint - 0x4E00`），每字节存一个大写 ASCII 字母（`A`–`Z`）或 `0x00`，读取耗时不到 1ms。
+
+**Q5：为什么有的电视上看不到「切换输入法」？**
+- 在 `tcl_mt5879_cn` 的部分 Android 11 固件上，打开系统输入法选择弹窗可能导致黑屏和系统服务重启。助手在该平台的 Android 11 版本上隐藏此入口。日常听写可以继续用搜狗，已使用桥接键盘时可选「切回上个输入法」。
 
 ---
 
