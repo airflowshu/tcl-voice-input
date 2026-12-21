@@ -45,6 +45,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
     private static final String PKG_YOUTUBE_ATV = "com.google.android.youtube.tv";
 
     private static final long DETECT_DEBOUNCE_MS = 100L;
+    private static final long IME_DISMISS_GRACE_MS = 600L;
     private static final long KEEPALIVE_INTERVAL_MS = 30_000L;
     private static final long ASR_INJECT_DELAY_MS = 120L;
     private static final long ASR_SESSION_LOCK_MS = 15_000L;
@@ -77,6 +78,29 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
     private volatile boolean mLastArmedEditableFocused = false;
     private volatile boolean mLastArmedHasClear = false;
     private volatile long mLastArmedTimeMs = 0L;
+    private ImeEditor mArmedImeEditor;
+    private ImeEditor mQueryEditor;
+    private boolean mWaitingForQuery;
+
+    // Keep only identity, never a view tree or its text, across the voice overlay.
+    private static final class ImeEditor {
+        final String pkg;
+        final int windowId;
+        final int nodeHash;
+
+        ImeEditor(DetectedContext ctx) {
+            pkg = ctx.packageName;
+            windowId = ctx.editableNode.getWindowId();
+            nodeHash = ctx.editableNode.hashCode();
+        }
+
+        boolean matches(DetectedContext ctx) {
+            AccessibilityNodeInfo node = ctx.editableNode;
+            return node != null && pkg.equals(ctx.packageName) && pkg.equals(String.valueOf(node.getPackageName()))
+                    && node.getWindowId() == windowId && node.hashCode() == nodeHash
+                    && node.isEnabled() && !node.isPassword();
+        }
+    }
 
     private enum ContextType {
         NONE,
@@ -124,6 +148,16 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         }
     };
 
+    // Separate from mDetectRunnable: content changes must not postpone a real exit.
+    private final Runnable mConfirmImeDismissal = new Runnable() {
+        @Override
+        public void run() {
+            mWaitingForQuery = false;
+            mArmedImeEditor = null;
+            refreshContextAndSyncWalleve(false);
+        }
+    };
+
     private final Runnable mKeepAliveRunnable = new Runnable() {
         @Override
         public void run() {
@@ -138,6 +172,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
             if (intent == null) return;
             String action = intent.getAction();
             if (WalleveController.ACTION_XIRI_QUERY.equals(action)) {
+                mQueryEditor = mArmedImeEditor;
                 // Walleve just started an ASR session (down=1) and is about to show its floating
                 // voice overlay which temporarily steals focus from the underlying EditText.
                 long now = System.currentTimeMillis();
@@ -161,11 +196,13 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
                 }
                 mLastAsrText = raw;
                 mLastAsrTimeMs = now;
-                Log.i(TAG, "Received ASR text: " + raw);
+                final ImeEditor target = mQueryEditor;
+                mQueryEditor = null;
+                Log.d(TAG, "Received ASR result");
                 mHandler.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        handleAsrResult(raw);
+                        handleAsrResult(raw, target);
                     }
                 }, ASR_INJECT_DELAY_MS);
                 mHandler.postDelayed(new Runnable() {
@@ -270,14 +307,33 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
 
     private void refreshContextAndSyncWalleve(boolean force) {
         long now = System.currentTimeMillis();
-        DetectedContext ctx = detectInputContext(true);
+        String[] info = new String[3];
+        DetectedContext ctx = detectInputContext(true, info);
         try {
             boolean active = ctx.isInputActive();
+            boolean locked = (now < mAsrSessionLockUntilMs)
+                    || (now - mLastWalleveOverlayMs) < OVERLAY_COOLDOWN_MS;
+            // Sogou can close just before Walleve sends QUERY. Suppressing the key
+            // during this gap can hand the utterance back to the TV's global search.
+            int mode = Prefs.getHijackMode(this);
+            if (!active && !locked && mArmedImeEditor != null && "0".equals(info[1])
+                    && !ctx.packageName.isEmpty() && ctx.packageName.equals(mArmedImeEditor.pkg)
+                    && mode == Prefs.MODE_A_SILENT) {
+                if (!mWaitingForQuery) {
+                    mWaitingForQuery = true;
+                    mHandler.postDelayed(mConfirmImeDismissal, IME_DISMISS_GRACE_MS);
+                }
+                return;
+            }
+            if (mWaitingForQuery) {
+                mHandler.removeCallbacks(mConfirmImeDismissal);
+                mWaitingForQuery = false;
+            }
+            mArmedImeEditor = mode == Prefs.MODE_A_SILENT && ctx.editableNode != null
+                    && "1".equals(info[1]) ? new ImeEditor(ctx) : null;
             if (active) {
                 rememberArmedContext(ctx, now);
             } else {
-                boolean locked = (now < mAsrSessionLockUntilMs)
-                        || (now - mLastWalleveOverlayMs) < OVERLAY_COOLDOWN_MS;
                 if (locked && Prefs.isLastInInputContext()) {
                     // Walleve's floating voice bar temporarily stole focus during speech!
                     // Keep visible=false so NearFieldJni processes down=0 and TestModeContext stays active.
@@ -297,7 +353,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
             boolean statusChanged = (active != Prefs.isLastInInputContext())
                     || !ctx.label.equals(Prefs.getLastContextLabel());
             Prefs.setContextStatus(active, ctx.label);
-            WalleveController.syncState(this, active, Prefs.getHijackMode(this), force);
+            WalleveController.syncState(this, active, mode, force);
             if (statusChanged && getPackageName().equals(ctx.packageName)) {
                 Intent ui = new Intent(Prefs.ACTION_LOG_UPDATED);
                 ui.setPackage(getPackageName());
@@ -421,15 +477,15 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
      * Detects the current input context using our 4-tier priority chain.
      *
      * @param keepEditableNode If true, keeps and returns an owned Editable AccessibilityNodeInfo.
+     * @param info Window details from getTopAppWindowRoot, including IME visibility.
      */
-    private DetectedContext detectInputContext(boolean keepEditableNode) {
+    private DetectedContext detectInputContext(boolean keepEditableNode, String[] info) {
         // Tier 1: Our own VoiceBridgeImeService currently has an active InputConnection
         if (VoiceBridgeImeService.isInputActive()) {
             return new DetectedContext(ContextType.IME_BRIDGE, mLastForegroundAppPkg,
                     "桥接键盘已激活", null, true, false);
         }
 
-        String[] info = new String[3];
         AccessibilityNodeInfo root = getTopAppWindowRoot(info);
         String pkg = info[0] != null ? info[0] : "";
         boolean imeVisible = "1".equals(info[1]);
@@ -611,7 +667,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
     // ASR Result Dispatch & 4-Tier Injection
     // =========================================================================
 
-    private void handleAsrResult(String rawText) {
+    private void handleAsrResult(String rawText, ImeEditor target) {
         String text = cleanAsrText(rawText);
         if (text.isEmpty()) {
             Log.d(TAG, "Cleaned ASR text is empty, skipping");
@@ -619,7 +675,7 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
         }
 
         boolean replaceMode = Prefs.isReplaceMode(this);
-        DetectedContext ctx = detectInputContext(true);
+        DetectedContext ctx = detectInputContext(true, new String[3]);
         if (ctx.type == ContextType.NONE) {
             DetectedContext recovered = tryRecoverArmedContext(ctx.packageName);
             if (recovered != null) {
@@ -628,6 +684,10 @@ public class VoiceHijackAccessibilityService extends AccessibilityService {
             }
         }
         try {
+            if (target != null && !target.matches(ctx)) {
+                Log.d(TAG, "Discarding ASR result after the input target changed");
+                return;
+            }
             int mode = Prefs.getHijackMode(this);
 
             // In Mode C (Global Voice Commands), allow strict explicit cross-app commands
