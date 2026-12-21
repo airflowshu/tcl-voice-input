@@ -186,13 +186,6 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        Button btnImePicker = makeActionButton("切换输入法", new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (imm != null) imm.showInputMethodPicker();
-            }
-        });
         Button btnResync = makeActionButton("重同步语音引擎", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -204,11 +197,20 @@ public class MainActivity extends Activity {
         });
         LinearLayout.LayoutParams u1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         u1.rightMargin = dp(8);
-        LinearLayout.LayoutParams u2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        u2.rightMargin = dp(8);
         LinearLayout.LayoutParams u3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         utilRow.addView(btnA11ySettings, u1);
-        utilRow.addView(btnImePicker, u2);
+        if (!VoiceBridgeImeService.shouldAvoidImePicker()) {
+            Button btnImePicker = makeActionButton("切换输入法", new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.showInputMethodPicker();
+                }
+            });
+            LinearLayout.LayoutParams u2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            u2.rightMargin = dp(8);
+            utilRow.addView(btnImePicker, u2);
+        }
         utilRow.addView(btnResync, u3);
         left.addView(utilRow, btnLp());
 
